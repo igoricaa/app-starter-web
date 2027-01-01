@@ -15,13 +15,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import startPostgres, { freePort, templateUrl } from "../tests/postgres";
 
 const root = join(import.meta.dirname, "..");
 const walkFile = join(root, ".env.e2e");
-// The app is built and run from a copy without dotfiles: Vite, TanStack Start and Nitro each read
+// The app is built and run from a copy without .env files: Vite, TanStack Start and Nitro each read
 // .env.local in the folder they build, whatever their environment says.
 const copy = mkdtempSync(join(tmpdir(), "app-local-"));
 const serve = process.argv.includes("--serve");
@@ -36,6 +36,8 @@ const children: ChildProcess[] = [];
 // Each in its own process group, so stopping it also stops what it started.
 function start(cwd: string, env: Record<string, string>, command: string, ...args: string[]) {
   const child = spawn(command, args, { cwd, env, stdio: "inherit", detached: true });
+  child.on("error", () => {}); // without it, Node's own error ends this process before the cleanup
+  if (!child.pid) throw new Error(`${command} could not start.`);
   children.push(child);
   return child;
 }
@@ -84,7 +86,9 @@ function copyApp() {
   const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
   const files = execFileSync("git", list, { cwd: root, encoding: "utf8" }).split("\0");
   for (const file of files) {
-    if (!file || /^\.|\/\.env/.test(file) || !existsSync(join(root, file))) continue;
+    if (!file || /(^|\/)\.env/.test(file) || !existsSync(join(root, file))) continue;
+    // Bun on Linux copies a link only into a folder that exists.
+    mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(root, file), join(copy, file));
   }
   // The packages only: the build keeps its own work in node_modules/.nitro, and two copies must not share that.
@@ -130,7 +134,9 @@ try {
     writeFileSync(walkFile, lines.join("\n"), { mode: 0o600 });
     console.log(`Ready: ${url}. The sign-in code is in .env.e2e. Ctrl-C stops it all.`);
   } else {
-    await run(root, { ...base, BASE_URL: url, TEST_OTP_CODE: code }, "bunx", "playwright", "test");
+    // TMPDIR: a stopped browser leaves its profile folder, so it goes where stop() cleans up.
+    const env = { ...base, TMPDIR: copy, BASE_URL: url, TEST_OTP_CODE: code };
+    await run(root, env, "bunx", "playwright", "test");
     await stop(0);
   }
 } catch (error) {
