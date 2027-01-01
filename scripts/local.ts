@@ -71,8 +71,9 @@ async function stop(code: number): Promise<never> {
     // Hard: asked to stop, the server closes its port and then waits for its database connections.
     for (const child of running) process.kill(-child.pid!, "SIGKILL");
     await Promise.all(exits);
-    rmSync(copy, { recursive: true, force: true });
     await stopPostgres();
+    // Last: a browser killed while it starts writes its profile there for a moment longer.
+    rmSync(copy, { recursive: true, force: true });
     process.exit(code);
   }
   return new Promise(() => {});
@@ -84,7 +85,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 
 function copyApp() {
   const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
-  const files = execFileSync("git", list, { cwd: root, encoding: "utf8" }).split("\0");
+  const files = execFileSync("git", list, { cwd: root, env: base, encoding: "utf8" }).split("\0");
   for (const file of files) {
     if (!file || /(^|\/)\.env/.test(file) || !existsSync(join(root, file))) continue;
     // Bun on Linux copies a link only into a folder that exists.

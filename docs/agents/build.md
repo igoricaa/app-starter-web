@@ -25,6 +25,8 @@ From the main checkout, one PR at a time:
 3. If `main` moved, start again at 1. Otherwise, at once: `gh pr merge <n> --squash --delete-branch --match-head-commit <that head> --subject "<PR title> (#<n>)" --body "Co-Authored-By: <builder model attribution>"`.
 4. Confirm shipped: the merge SHA's deployment is Ready (or skipped, because nothing the app is built from changed), and `/sign-in` and `/api/auth/ok` return 200.
 
+**A deploy that fails** shows after the merge, and the old version stays live. Fix it at once. If its log shows that the migration ran, neither a revert nor a redeploy undoes it: check that the live version works with the new schema, and fix forward with a new migration.
+
 CI that never started because of GitHub billing: run what the required checks run on that exact commit, put the results in the PR, and merge if all pass. Any other red CI blocks.
 
 ## High-Stakes, besides the review skill's list
