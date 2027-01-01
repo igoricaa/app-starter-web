@@ -87,7 +87,8 @@ function copyApp() {
   const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
   const files = execFileSync("git", list, { cwd: root, env: base, encoding: "utf8" }).split("\0");
   for (const file of files) {
-    if (!file || /(^|\/)\.env/.test(file) || !existsSync(join(root, file))) continue;
+    // "/" at the end: another worktree inside this one.
+    if (!file || /(^|\/)\.env|\/$/.test(file) || !existsSync(join(root, file))) continue;
     // Bun on Linux copies a link only into a folder that exists.
     mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(root, file), join(copy, file));
