@@ -1,10 +1,19 @@
 // The app, built, on a free port, with a throwaway PostgreSQL and the seeded accounts. `bun run walk:local`
 // runs until Ctrl-C and writes the ignored .env.e2e for the browser walk; `bun run e2e` runs the
 // Playwright test on it and stops.
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomInt } from "node:crypto";
 import { once } from "node:events";
-import { cpSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -12,7 +21,7 @@ import startPostgres, { freePort, templateUrl } from "../tests/postgres";
 
 const root = join(import.meta.dirname, "..");
 const walkFile = join(root, ".env.e2e");
-// The app is built and run from a copy without the dotfiles: Vite, TanStack Start and Nitro each read
+// The app is built and run from a copy without .env files: Vite, TanStack Start and Nitro each read
 // .env.local in the folder they build, whatever their environment says.
 const copy = mkdtempSync(join(tmpdir(), "app-local-"));
 const serve = process.argv.includes("--serve");
@@ -71,13 +80,23 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => void stop(serve ? 0 : 1));
 }
 
-try {
-  for (const name of readdirSync(root)) {
-    if (name.startsWith(".") || name === "node_modules") continue;
-    cpSync(join(root, name), join(copy, name), { recursive: true });
+function copyApp() {
+  const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+  const files = execFileSync("git", list, { cwd: root, encoding: "utf8" }).split("\0");
+  for (const file of files) {
+    if (!file || /(^|\/)\.env/.test(file) || !existsSync(join(root, file))) continue;
+    cpSync(join(root, file), join(copy, file));
   }
-  symlinkSync(join(root, "node_modules"), join(copy, "node_modules"));
+  // The packages only: the build keeps its own work in node_modules/.nitro, and two copies must not share that.
+  mkdirSync(join(copy, "node_modules"));
+  for (const name of readdirSync(join(root, "node_modules"))) {
+    if (name.startsWith(".") && ![".bin", ".bun"].includes(name)) continue;
+    symlinkSync(join(root, "node_modules", name), join(copy, "node_modules", name));
+  }
+}
 
+try {
+  copyApp();
   const port = await freePort();
   const url = `http://localhost:${port}`;
   const code = String(randomInt(100_000, 1_000_000));
