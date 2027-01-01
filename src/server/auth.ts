@@ -14,7 +14,7 @@ import { Unauthenticated } from "./errors";
 import * as schema from "./schema";
 
 // Created by `bun run seed`. While TEST_OTP_CODE is set they sign in with that code, never get
-// mail, and skip the code limits, so repeated e2e runs on one preview don't throttle themselves.
+// mail, and skip the code limits, so repeated sign-ins on one walk don't throttle themselves.
 export const seededAccounts = [{ email: "test@example.test", name: "Test User" }];
 
 type AuthConfig = Effect.Success<typeof authConfig>;
@@ -39,7 +39,7 @@ function makeAuth(db: NodePgDatabase, config: AuthConfig) {
     seededAccounts.some((account) => account.email === email.trim().toLowerCase());
 
   return betterAuth({
-    // Resolved per request from the Host header, so a wildcard SITE_URL covers every preview URL.
+    // Resolved per request from the Host header, which must be SITE_URL's.
     baseURL: {
       allowedHosts: [config.siteUrl],
       protocol: config.siteUrl.startsWith("https:") ? "https" : "http",
@@ -93,8 +93,8 @@ function makeAuth(db: NodePgDatabase, config: AuthConfig) {
     },
     plugins: [
       emailOTP({
-        // Keyed by BETTER_AUTH_SECRET, which previews don't share, so a preview's copy of
-        // production's codes is unusable. ("hashed" is unsalted SHA-256: six digits reverse at once.)
+        // Keyed by BETTER_AUTH_SECRET, so the codes in a copy of production's database are unusable.
+        // ("hashed" is unsalted SHA-256: six digits reverse at once.)
         storeOTP: "encrypted",
         // Returning undefined falls back to a random code; expiry and attempt limits apply either way.
         generateOTP: ({ email }) =>

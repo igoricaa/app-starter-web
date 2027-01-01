@@ -16,11 +16,14 @@ Treat this file as good defaults, not hard rules. If a rule fights the task in f
    - Never run a migration or a script against production's database, `vercel --prod`, or `vercel env pull` for production.
    - Production changes only by merging to `main`; Vercel's build migrates and deploys it (`scripts/vercel-build.sh`).
    - Never read, print or copy a production URL or key.
-2. **Printing secrets.** Never echo, log or commit one. Generate a secret and pipe it straight in: `openssl rand -base64 32 | vercel env add BETTER_AUTH_SECRET preview`.
+2. **Printing secrets.** Never echo, log or commit one. Generate a secret and pipe it straight in: `openssl rand -base64 32 | vercel env add BETTER_AUTH_SECRET development`.
 3. **Breaking open tabs.** Users keep the old frontend open after a deploy, so a server function's input and return value change only additively. Removals and renames go in a later PR.
 4. **Narrowing data in one step.** It takes three PRs: widen the schema, backfill, then narrow, and only after the backfill has completed. Igor takes a backup first.
-5. **Editing an applied migration.** Change `src/server/schema.ts`, run `bun run db:generate`, and commit the new folder in `drizzle/`.
-6. **Using dev from a worktree.** Worktrees share the Neon `dev` branch through `.env.local`. Builders never migrate it or run the dev server; they test with `bun run test`, which starts its own PostgreSQL. Nothing migrates `dev` for an unmerged migration; `/build`'s browser walk runs on the PR's preview.
+5. **Trusting a migration that no real data has met.** Tests run every migration on an empty database, and nothing tries it on a copy of real data before the merge.
+   - One that moves or rewrites existing data gets a test: apply the migrations before it, insert rows in the old shape, apply it, check the rows.
+   - Vercel's build migrates before it builds, and a build that then fails leaves the old version running. So the old code must work with the new schema.
+   - Never edit an applied migration. Change `src/server/schema.ts`, run `bun run db:generate`, and commit the new folder in `drizzle/`.
+6. **Using dev from a worktree.** Worktrees share the Neon `dev` branch through `.env.local`. Builders never migrate it or run the dev server; they test with `bun run test`, which starts its own PostgreSQL. Nothing migrates `dev` for an unmerged migration; `/build`'s browser walk runs on `bun run walk:local`.
 
 ## Hit every surface
 
@@ -31,20 +34,20 @@ The most common defect is a change that works on the path you tested and is miss
 - **Reverse states:** a way in needs a way out and a way to see it.
 - **Loading, empty and error states,** at 1440 and 390.
 - **Email:** any message the change sends or should send.
-- **Seed data:** a new kind of record needs seed rows, so previews show it.
+- **Seed data:** a new kind of record needs seed rows, so the local copy shows it.
 - **Docs:** whether the change makes existing guidance wrong.
 
 ## Dev servers
 
 - `bun run setup` installs dependencies and checks out Effect's source in `.repos/effect`. New worktrees run it from `t3.json`, and get `.env.local` and `.repos` linked from the main checkout.
 - `bun run dev` runs Vite on port 3000, against the Neon `dev` branch in `.env.local`. Only Igor runs it. It deletes `src/routeTree.gen.ts` first, to work around a nitro beta bug (see `docs/internals/effect-services.md`).
+- **Agents run `bun run walk:local`:** the app, built, on a free port, with a throwaway PostgreSQL and the seeded accounts. It reads no `.env.local`, so it can't reach a shared database. Ctrl-C, or SIGINT to its PID, stops all of it.
 - Stop what you started, by the PID you captured. Never kill by name or pattern.
 
 ## Test data
 
 - `bun run seed` creates the seeded accounts (see `src/server/auth.ts`). It refuses wherever `TEST_OTP_CODE` is unset, which includes production.
-- Sign in as a seeded account with the code in `TEST_OTP_CODE`. It works only in dev and previews, and only for seeded addresses. Previews get the same value as dev, so the one in `.env.local` works on both. Use it without printing it: `TEST_OTP_CODE="$(sed -n 's/^TEST_OTP_CODE=//p' .env.local)" bunx playwright …`.
-- Each branch's previews share one Neon database branch, migrated and seeded on every deploy.
+- Sign in as a seeded account with the code in `TEST_OTP_CODE`. It works only outside production, and only for seeded addresses. `walk:local` and `bun run e2e` make a new code for each run.
 
 ## Verifying
 
@@ -52,8 +55,8 @@ The most common defect is a change that works on the path you tested and is miss
 - **Tests need PostgreSQL 18**, Neon's version (`brew install postgresql@18`). They start a throwaway cluster, and each test layer gets a fresh copy of the migrated database.
 - **Backend changes** ship with focused tests at the service boundary: who may call it, whose data it touches, and the error codes. Copy `src/server/AccountService.test.ts`.
 - **Test meaningful behaviour.** No static-render tests, no tests that mirror the implementation, no snapshots.
-- **End-to-end:** one Playwright test (sign-in). Add one only for a flow whose breaking would really hurt.
-- **Browsers:** the browser walk runs on the preview through `e2e mcp` (see `/build` and `.agents/skills/e2e`); otherwise only when Igor asks. `bash scripts/e2e-env.sh <url>` writes the ignored `.env.e2e` it reads. Each session opens with `tests/open.e2e.ts`, which gets past Vercel protection; the walk types the code as the `sign-in-code` secret. Sign-ins as the seeded account must not overlap, so sessions sign in one at a time.
+- **End-to-end:** one Playwright test (sign-in). `bun run e2e` starts its own copy of the app for it; CI does the same. Add one only for a flow whose breaking would really hurt.
+- **Browsers:** the browser walk runs on `bun run walk:local` through `e2e mcp` (see `/build` and `.agents/skills/e2e`); otherwise only when Igor asks. `walk:local` writes the ignored `.env.e2e` that the sessions read. Each session opens with `tests/open.e2e.ts`; the walk types the code as the `sign-in-code` secret. Sign-ins as the seeded account must not overlap, so sessions sign in one at a time.
 
 ## Pull requests
 
@@ -93,11 +96,12 @@ Most changes need no doc change. Agents can read the code.
   - The root route reads the session on the server, so signed-in pages render with data.
   - `_authed` redirects signed-out visitors on the server.
 - **Database:** Neon, through Vercel's Neon integration. The app uses the pooled `DATABASE_URL`; migrations use the direct `DATABASE_URL_UNPOOLED`.
-- **Deploys:** Vercel runs `scripts/vercel-build.sh` on every deploy.
-  - A push to `main` whose changes since the last production deployment touch only `*.md`, `docs/`, `.agents/` or `.claude/` skips the production build (`ignoreCommand` in `vercel.json`). Previews always build.
-  - It refuses a production build from any branch but `main`, `TEST_OTP_CODE` in production, and a preview whose database is production's or that has `RESEND_API_KEY` (`scripts/guard.ts`).
-  - It migrates under an advisory lock, so concurrent deploys apply migrations one at a time; previews are then seeded; then it builds.
-  - A preview gets its branch's own Neon database branch, deleted when its PR closes (`.github/workflows/cleanup.yml`). Production uses the main one.
+- **Deploys:** only `main` builds on Vercel (`git.deploymentEnabled` in `vercel.json`), with `scripts/vercel-build.sh`. Pull requests get no preview: in older apps previews were most of the Vercel bill.
+  - A push to `main` whose changes since the last production deployment touch only `*.md`, `docs/`, `tests/`, `*.test.ts`, `.github/`, `.agents/` or `.claude/` skips the build (`scripts/vercel-skip.sh`). `vercel redeploy` of the live commit always builds, which is how a changed setting gets live.
+  - The build refuses everything but production from `main`, and `TEST_OTP_CODE` in production (`scripts/guard.ts`).
+  - It migrates under an advisory lock, so concurrent deploys apply migrations one at a time; then it builds.
+  - Production uses Neon's `main` branch. `dev` is the project's default branch, so a database branch made by hand holds no production data.
+- **When a client needs a link:** screenshots or a recording of `walk:local` first. If that is not enough, ask Igor about a staging setup; don't switch previews back on.
 
 ## Where code lives
 
@@ -110,7 +114,7 @@ Most changes need no doc change. Agents can read the code.
 - `src/routes/`: pages (file routes); `_authed/` needs a session.
 - `src/components/ui/`: shadcn components (Base UI). They own their look.
 - `src/lib/`: the auth client and the browser side of errors.
-- `scripts/`: the Vercel build, migrations, seed and setup.
+- `scripts/`: the Vercel build, the local copy of the app (`local.ts`), migrations, seed and setup.
 - `tests/`: the test database and app layers; `tests/e2e/` holds the one Playwright test.
 
 ## Taste
