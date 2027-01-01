@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "bash scripts/vercel-build.sh",
-  "ignoreCommand": "p=$VERCEL_GIT_PREVIOUS_SHA; if [ \"$VERCEL_ENV\" = production ] && [ -n \"$p\" ] && git cat-file -e \"$p^{commit}\" 2>/dev/null && git diff --quiet \"$p\" HEAD -- ':/' ':/!*.md' ':/!docs/' ':/!.agents/' ':/!.claude/'; then exit 0; else exit 1; fi",
+  "ignoreCommand": "bash scripts/vercel-skip.sh",
+  "git": { "deploymentEnabled": { "**": false, "main": true } },
   "regions": ["fra1"]
 }

@@ -1,173 +1,111 @@
+import { spawnSync } from "node:child_process";
 import { assert, describe, it } from "vitest";
 import { migrationRefusal, refusal } from "./guard";
 
-const production = "ep-prod-123.c-2.eu-central-1.aws.neon.tech";
-const preview = "ep-preview-456.c-2.eu-central-1.aws.neon.tech";
-const pooled = (host: string) => host.replace(/^([^.]+)/, "$1-pooler");
+const direct = "ep-prod-123.c-2.eu-central-1.aws.neon.tech";
+const pooled = direct.replace(/^([^.]+)/, "$1-pooler");
 const query = "?channel_binding=require&sslmode=require";
 const url = (host: string, rest = query, password = "password") =>
   `postgresql://neondb_owner:${password}@${host}/neondb${rest}`;
-const previewEnv = (databaseUrl: string) => ({
-  VERCEL_ENV: "preview",
-  PRODUCTION_DATABASE_HOST: production,
-  DATABASE_URL: databaseUrl,
-  DATABASE_URL_UNPOOLED: url(preview),
-});
 
 describe("the build guard", () => {
-  it("lets a preview on its own branch through, in the shape Vercel's Neon integration sets", () => {
-    // The integration also sets PGHOST and PGPASSWORD; pg ignores both for these URLs.
-    const env = {
-      ...previewEnv(url(pooled(preview))),
-      PGHOST: pooled(preview),
-      PGPASSWORD: "fake-password",
-    };
+  const env = {
+    VERCEL_ENV: "production",
+    VERCEL_GIT_COMMIT_REF: "main",
+    DATABASE_URL: url(pooled),
+    DATABASE_URL_UNPOOLED: url(direct),
+  };
+
+  it("lets production through only from main, without TEST_OTP_CODE and with both URLs", () => {
     assert.isUndefined(refusal(env));
-    assert.isUndefined(refusal({ ...env, DATABASE_URL: url(pooled(preview), "?sslmode=require") }));
-    assert.match(refusal({ ...env, RESEND_API_KEY: "re_123" })!, /RESEND_API_KEY/);
-  });
-
-  it("refuses a preview URL that reaches production, or might", () => {
-    for (const databaseUrl of [
-      url(pooled(production)),
-      url(production),
-      url(`${pooled(production)}.`),
-      url(production.toUpperCase()),
-      url(production.replace("ep-", "%65p-")),
-      url(pooled(preview), `${query}&options=endpoint%3Dep-prod-123`),
-      url(pooled(preview), "?options=endpoint%3Dep-prod-123"),
-      url(pooled(preview), query, "endpoint=ep-prod-123;password"),
-      url(pooled(preview), query, "endpoint%3Dep-prod-123%24password"),
-      url(pooled(preview), `?host=${production}`),
-      url("", `?host=${encodeURIComponent(pooled(production))}`),
-      url("3.125.57.42", `?options=endpoint%3Dep-prod-123`),
-      url("3.125.57.42"),
-      url(`${pooled(preview)}:6543`),
-      // No host: pg would use PGHOST.
-      url(""),
-      url(`${preview}.evil.example`),
-      "not a url",
-      "",
-    ]) {
-      assert.isDefined(refusal(previewEnv(databaseUrl)), databaseUrl);
-      assert.isDefined(
-        refusal({ ...previewEnv(url(pooled(preview))), DATABASE_URL_UNPOOLED: databaseUrl }),
-        databaseUrl,
-      );
-    }
-    assert.strictEqual(
-      refusal(previewEnv(url(pooled(production)))),
-      "this preview's database is production's.",
-    );
-  });
-
-  it("refuses a host off production's exact domain", () => {
-    for (const host of [
-      "ep-preview-456.extra.c-2.eu-central-1.aws.neon.tech",
-      "ep-preview-456-pooler.extra.c-2.eu-central-1.aws.neon.tech",
-      "ep-preview-456.c-3.eu-central-1.aws.neon.tech",
-      "ep-preview-456.eu-central-1.aws.neon.tech",
-    ]) {
-      assert.match(refusal(previewEnv(url(host)))!, /production's domain/, host);
-    }
-  });
-
-  it("refuses a URL whose TLS might not verify", () => {
-    for (const rest of [
-      "?sslmode=no-verify",
-      "?sslmode=disable",
-      "?sslmode=allow",
-      "?sslmode=prefer",
-      "?sslmode=verify-ca",
-      "?channel_binding=require",
-      "?sslmode=require&sslmode=no-verify",
-      "",
-    ]) {
-      assert.isDefined(refusal(previewEnv(url(pooled(preview), rest))), rest);
-    }
-    assert.isUndefined(refusal(previewEnv(url(pooled(preview), "?sslmode=verify-full"))));
-  });
-
-  it("refuses Neon's endpoint in the password, or no password (pg would read PGPASSWORD)", () => {
-    for (const password of [
-      "project=ep-prod-123;fake-secret",
-      "project=ep-prod-123-pooler;fake-secret",
-      "project%3Dep-prod-123%3Bfake-secret",
-      "PROJECT=ep-prod-123;fake-secret",
-      "",
-    ]) {
-      assert.isDefined(refusal(previewEnv(url(pooled(preview), query, password))), password);
-    }
-    const noPassword = `postgresql://neondb_owner@${pooled(preview)}/neondb${query}`;
-    const env = { ...previewEnv(noPassword), PGPASSWORD: "endpoint=ep-prod-123;fake-secret" };
-    assert.isDefined(refusal(env));
-  });
-
-  it("refuses the reviewer's combined URL", () => {
-    const crafted = url(
-      "ep-preview-456.extra.c-2.eu-central-1.aws.neon.tech",
-      "?sslmode=no-verify",
-      "project=ep-prod-123;fake-secret",
-    );
-    assert.isDefined(refusal(previewEnv(crafted)));
-    assert.isDefined(migrationRefusal({ DATABASE_URL_UNPOOLED: crafted }));
-  });
-
-  it("refuses a preview with PGOPTIONS or PGHOSTADDR, or no Neon production host", () => {
-    const env = previewEnv(url(pooled(preview)));
-    assert.match(refusal({ ...env, PGOPTIONS: "endpoint=ep-prod-123" })!, /PGOPTIONS/);
-    assert.match(refusal({ ...env, PGHOSTADDR: "3.125.57.42" })!, /PGHOSTADDR/);
-    for (const host of [undefined, `${production}.`, "3.125.57.42"]) {
-      assert.match(
-        refusal({ ...env, PRODUCTION_DATABASE_HOST: host })!,
-        /PRODUCTION_DATABASE_HOST/,
-      );
-    }
-  });
-
-  it("requires the direct URL, and production from main without TEST_OTP_CODE", () => {
-    const urls = { DATABASE_URL: url(pooled(production)), DATABASE_URL_UNPOOLED: url(production) };
-    const env = { ...urls, VERCEL_ENV: "production", VERCEL_GIT_COMMIT_REF: "main" };
-    assert.isUndefined(refusal(env));
+    assert.match(refusal({ ...env, DATABASE_URL: "" })!, /DATABASE_URL is/);
     assert.match(refusal({ ...env, DATABASE_URL_UNPOOLED: "" })!, /DATABASE_URL_UNPOOLED/);
     assert.match(refusal({ ...env, VERCEL_GIT_COMMIT_REF: "feature" })!, /only from main/);
     assert.match(refusal({ ...env, TEST_OTP_CODE: "424242" })!, /TEST_OTP_CODE/);
   });
-});
 
-describe("the migration guard", () => {
-  it("accepts a direct Neon URL or a local server", () => {
-    for (const direct of [
-      url(preview),
-      "postgresql://postgres@localhost:5432/postgres",
-      "postgresql://postgres@127.0.0.1:61234/app_template",
-    ]) {
-      assert.isUndefined(migrationRefusal({ DATABASE_URL_UNPOOLED: direct, PGHOST: "x" }), direct);
+  it("refuses every other build", () => {
+    for (const environment of ["preview", "development", "staging", "", undefined]) {
+      assert.match(refusal({ ...env, VERCEL_ENV: environment })!, /only production/, environment);
     }
   });
 
-  it("refuses a pooled, hostless, rerouted or unparseable URL, and PGOPTIONS", () => {
-    for (const direct of [
-      undefined,
-      url(pooled(preview)),
-      "postgresql://u:p@/db",
-      url("", `?host=${preview}`),
-      url(preview, "?options=endpoint%3Dep-prod-123"),
-      url(preview, "?sslmode=no-verify"),
-      url(preview, ""),
-      url(preview, query, "project=ep-prod-123;fake-secret"),
-      url(preview, query, ""),
-      url("localhost", `?host=${pooled(preview)}`),
-      "not a url",
+  it("stops Vercel's build of a preview before it touches a database", () => {
+    const { status, stdout, stderr } = spawnSync("bash", ["scripts/vercel-build.sh"], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        ...env,
+        VERCEL_ENV: "preview",
+        // Migrating it would fail with a connection error instead.
+        DATABASE_URL_UNPOOLED: "postgresql://postgres@127.0.0.1:1/postgres",
+      },
+    });
+    assert.strictEqual(status, 1);
+    assert.strictEqual(stdout, "");
+    assert.match(stderr, /^Refusing to build: VERCEL_ENV is 'preview'.*\n$/);
+  });
+});
+
+describe("the migration guard", () => {
+  it("accepts a direct Neon URL, in the shape Vercel's integration sets, or a local server", () => {
+    // The integration also sets PGHOST and PGPASSWORD; pg ignores both for these URLs.
+    const env = { PGHOST: pooled, PGPASSWORD: "fake-password" };
+    for (const accepted of [
+      url(direct),
+      url(direct, "?sslmode=require"),
+      url(direct, "?sslmode=verify-full"),
+      "postgresql://postgres@localhost:5432/postgres",
+      "postgresql://postgres@127.0.0.1:61234/app_template",
     ]) {
-      assert.isDefined(
-        migrationRefusal({ DATABASE_URL_UNPOOLED: direct, PGHOST: pooled(preview) }),
-        direct,
-      );
+      assert.isUndefined(migrationRefusal({ ...env, DATABASE_URL_UNPOOLED: accepted }), accepted);
     }
-    assert.match(
-      migrationRefusal({ DATABASE_URL_UNPOOLED: url(preview), PGOPTIONS: "x" })!,
-      /PGOPTIONS/,
-    );
+  });
+
+  it("refuses a pooled, hostless, rerouted, unverified or unparseable URL", () => {
+    for (const refused of [
+      undefined,
+      "",
+      "not a url",
+      url(pooled),
+      url(`${direct}.`),
+      url(direct.toUpperCase()),
+      url(direct.replace("ep-", "%65p-")),
+      url(`${direct}:6543`),
+      url(`${direct}.evil.example`),
+      url("3.125.57.42"),
+      // No host: pg would use PGHOST.
+      url(""),
+      "postgresql://u:p@/db",
+      url("", `?host=${direct}`),
+      url(direct, `?host=${pooled}`),
+      url("localhost", `?host=${pooled}`),
+      // Neon's endpoint in the options or the password.
+      url(direct, `${query}&options=endpoint%3Dep-other-456`),
+      url(direct, query, "endpoint=ep-other-456;password"),
+      url(direct, query, "endpoint%3Dep-other-456%24password"),
+      url(direct, query, "PROJECT=ep-other-456;password"),
+      // No password: pg would read PGPASSWORD.
+      url(direct, query, ""),
+      `postgresql://neondb_owner@${direct}/neondb${query}`,
+      // TLS that might not verify.
+      url(direct, ""),
+      url(direct, "?channel_binding=require"),
+      url(direct, "?sslmode=no-verify"),
+      url(direct, "?sslmode=disable"),
+      url(direct, "?sslmode=allow"),
+      url(direct, "?sslmode=prefer"),
+      url(direct, "?sslmode=verify-ca"),
+      url(direct, "?sslmode=require&sslmode=no-verify"),
+    ]) {
+      const env = { DATABASE_URL_UNPOOLED: refused, PGHOST: pooled, PGPASSWORD: "fake-password" };
+      assert.isDefined(migrationRefusal(env), refused);
+    }
+  });
+
+  it("refuses PGOPTIONS and PGHOSTADDR", () => {
+    const env = { DATABASE_URL_UNPOOLED: url(direct) };
+    assert.match(migrationRefusal({ ...env, PGOPTIONS: "endpoint=ep-other-456" })!, /PGOPTIONS/);
+    assert.match(migrationRefusal({ ...env, PGHOSTADDR: "3.125.57.42" })!, /PGHOSTADDR/);
   });
 });
