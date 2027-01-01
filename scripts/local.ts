@@ -21,7 +21,7 @@ import startPostgres, { freePort, templateUrl } from "../tests/postgres";
 
 const root = join(import.meta.dirname, "..");
 const walkFile = join(root, ".env.e2e");
-// The app is built and run from a copy without .env files: Vite, TanStack Start and Nitro each read
+// The app is built and run from a copy without dotfiles: Vite, TanStack Start and Nitro each read
 // .env.local in the folder they build, whatever their environment says.
 const copy = mkdtempSync(join(tmpdir(), "app-local-"));
 const serve = process.argv.includes("--serve");
@@ -84,7 +84,7 @@ function copyApp() {
   const list = ["ls-files", "-z", "--cached", "--others", "--exclude-standard"];
   const files = execFileSync("git", list, { cwd: root, encoding: "utf8" }).split("\0");
   for (const file of files) {
-    if (!file || /(^|\/)\.env/.test(file) || !existsSync(join(root, file))) continue;
+    if (!file || /^\.|\/\.env/.test(file) || !existsSync(join(root, file))) continue;
     cpSync(join(root, file), join(copy, file));
   }
   // The packages only: the build keeps its own work in node_modules/.nitro, and two copies must not share that.
